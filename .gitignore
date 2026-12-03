@@ -1,0 +1,33 @@
+# Gizli ortam değişkenleri ve yerel sırlar (ASLA commit edilmez)
+.env
+.env.*
+!.env.example
+appsettings.Development.json
+appsettings.Local.json
+
+# .NET derleme ve paket çıktıları
+bin/
+obj/
+out/
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+
+# IDE ve editör ayarları
+.vs/
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Geçici loglar ve dışa aktarılan dosyalar
+logs/
+*.log
+
+# İşletim sistemi artıkları
+.DS_Store
+Thumbs.db
