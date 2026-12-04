@@ -1,7 +1,11 @@
+using FinQueryAgent.Infrastructure;
 using FinQueryAgent.Worker;
 
-var builder = Host.CreateApplicationBuilder(args);
-builder.Services.AddHostedService<Worker>();
+EnvFileLoader.LoadFromRepoRoot();
 
-var host = builder.Build();
-host.Run();
+HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
+
+builder.Services.AddInfrastructure(builder.Configuration);
+
+using IHost host = builder.Build();
+await host.RunAsync();
