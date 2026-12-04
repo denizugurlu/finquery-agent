@@ -46,6 +46,7 @@ public static class DependencyInjection
 
         services.AddSingleton<IClock, TurkeyClock>();
         services.AddScoped<ITransactionRepository, TransactionRepository>();
+        services.AddScoped<IPendingTransactionRepository, PendingTransactionRepository>();
 
         services.AddSingleton<ITelegramBotClient>(sp =>
         {

@@ -9,14 +9,17 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Telegram.Bot;
+using Telegram.Bot.Exceptions;
 using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
+using Telegram.Bot.Types.ReplyMarkups;
 
 namespace FinQueryAgent.Infrastructure.Telegram;
 
 public sealed class TelegramUpdateHandler : IUpdateHandler
 {
+    private const long MaxReceiptSizeBytes = 5 * 1024 * 1024; // 5 MB
     private static readonly CultureInfo TurkishCulture = CultureInfo.GetCultureInfo("tr-TR");
 
     private readonly IServiceScopeFactory _scopeFactory;
@@ -38,12 +41,13 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         Update update,
         CancellationToken cancellationToken)
     {
-        if (update.Message is not { } message)
+        if (update.CallbackQuery is { } callbackQuery)
         {
+            await HandleCallbackQueryAsync(botClient, callbackQuery, cancellationToken);
             return;
         }
 
-        if (message.From is not { } sender)
+        if (update.Message is not { } message || message.From is not { } sender)
         {
             return;
         }
@@ -61,21 +65,30 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(message.Text))
-        {
-            await botClient.SendMessage(
-                chatId,
-                "📷 Fiş fotoğrafı desteği bir sonraki adımda (Faz 4) aktif olacak. Şimdilik harcamalarını yazarak deneyebilirsin!",
-                cancellationToken: cancellationToken);
-            return;
-        }
-
-        string text = message.Text.Trim();
-        _logger.LogInformation("Telegram mesajı alındı. UserId: {UserId}, Length: {Length}", userId, text.Length);
-
         try
         {
             await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
+
+            // 1. Fiş fotoğrafı (sıkıştırılmış fotoğraf veya görsel belge)
+            if (TryGetReceiptFileInfo(message, out string fileId, out string mimeType, out long? fileSize))
+            {
+                await HandleReceiptImageAsync(
+                    botClient, chatId, userId, fileId, mimeType, fileSize, message.Caption, scope.ServiceProvider, cancellationToken);
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(message.Text))
+            {
+                await botClient.SendMessage(
+                    chatId,
+                    "ℹ️ Lütfen metin mesajı veya fiş fotoğrafı gönder. Yardım için /help yazabilirsin.",
+                    cancellationToken: cancellationToken);
+                return;
+            }
+
+            string text = message.Text.Trim();
+            _logger.LogInformation("Telegram mesajı alındı. UserId: {UserId}, Length: {Length}", userId, text.Length);
+
             ITransactionRepository repository = scope.ServiceProvider.GetRequiredService<ITransactionRepository>();
 
             if (text.StartsWith("/start", StringComparison.OrdinalIgnoreCase))
@@ -102,7 +115,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
                 return;
             }
 
-            // Serbest metin: Gemini/Ollama ile yapılandırılmış finansal veri çıkarımı
+            // 2. Serbest metin -> AI çıkarımı + onay butonlu taslak
             await botClient.SendChatAction(chatId, ChatAction.Typing, cancellationToken: cancellationToken);
 
             TransactionExtractionService extractionService =
@@ -113,33 +126,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
                 text,
                 cancellationToken);
 
-            if (extraction.IsFailure)
-            {
-                await botClient.SendMessage(
-                    chatId,
-                    $"🤔 Anlayamadım: {extraction.Error}",
-                    cancellationToken: cancellationToken);
-                return;
-            }
-
-            Transaction tx = extraction.Value;
-            string typeLabel = tx.Type == TransactionType.Income ? "🟢 Gelir" : "🔴 Gider";
-            string amountText = tx.Amount.ToString("N2", TurkishCulture);
-            string dateText = tx.TransactionDate.ToString("dd.MM.yyyy", TurkishCulture);
-
-            string preview = $"""
-                🤖 AI Çıkarımı (Önizleme):
-
-                • Tip: {typeLabel}
-                • Tutar: {amountText} {tx.Currency}
-                • Kategori: {tx.Category}
-                • Tarih: {dateText}
-                • Açıklama: {tx.Description}
-
-                (Bir sonraki adımda '✅ Kaydet / ❌ İptal' onay butonlarını ekleyeceğiz!)
-                """;
-
-            await botClient.SendMessage(chatId, preview, cancellationToken: cancellationToken);
+            await SendDraftOrErrorAsync(botClient, chatId, extraction, scope.ServiceProvider, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -161,6 +148,264 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         return Task.CompletedTask;
     }
 
+    private async Task HandleReceiptImageAsync(
+        ITelegramBotClient botClient,
+        long chatId,
+        long userId,
+        string fileId,
+        string mimeType,
+        long? fileSize,
+        string? caption,
+        IServiceProvider serviceProvider,
+        CancellationToken cancellationToken)
+    {
+        if (fileSize is > MaxReceiptSizeBytes)
+        {
+            await botClient.SendMessage(
+                chatId,
+                "⚠️ Fiş fotoğrafı çok büyük (en fazla 5 MB desteklenir). Lütfen normal fotoğraf olarak tekrar gönder.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        _logger.LogInformation(
+            "Fiş fotoğrafı alındı. UserId: {UserId}, MimeType: {MimeType}, Size: {Size}",
+            userId,
+            mimeType,
+            fileSize);
+
+        await botClient.SendChatAction(chatId, ChatAction.Typing, cancellationToken: cancellationToken);
+
+        await using MemoryStream memoryStream = new();
+        await botClient.GetInfoAndDownloadFile(fileId, memoryStream, cancellationToken);
+        byte[] imageBytes = memoryStream.ToArray();
+
+        if (imageBytes.Length > MaxReceiptSizeBytes)
+        {
+            await botClient.SendMessage(
+                chatId,
+                "⚠️ İndirilen görsel 5 MB sınırını aşıyor.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        TransactionExtractionService extractionService =
+            serviceProvider.GetRequiredService<TransactionExtractionService>();
+
+        Result<Transaction> extraction = await extractionService.ExtractFromReceiptImageAsync(
+            userId,
+            imageBytes,
+            mimeType,
+            caption,
+            cancellationToken);
+
+        await SendDraftOrErrorAsync(botClient, chatId, extraction, serviceProvider, cancellationToken);
+    }
+
+    private static async Task SendDraftOrErrorAsync(
+        ITelegramBotClient botClient,
+        long chatId,
+        Result<Transaction> extraction,
+        IServiceProvider serviceProvider,
+        CancellationToken cancellationToken)
+    {
+        if (extraction.IsFailure)
+        {
+            await botClient.SendMessage(
+                chatId,
+                $"🤔 Anlayamadım: {extraction.Error}",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        Transaction tx = extraction.Value;
+        TransactionConfirmationService confirmationService =
+            serviceProvider.GetRequiredService<TransactionConfirmationService>();
+
+        Guid pendingId = await confirmationService.CreateDraftAsync(tx, chatId, cancellationToken);
+
+        string sourceLabel = tx.SourceType == TransactionSource.ReceiptImage ? "📷 Fiş Fotoğrafı" : "✍️ Metin";
+        string preview = $"""
+            🤖 İşlem Taslağı Hazır ({sourceLabel})
+
+            {FormatTransactionSummary(tx)}
+
+            Kaydetmek için onayla (15 dk geçerlidir):
+            """;
+
+        InlineKeyboardMarkup keyboard = new(
+        [
+            [
+                InlineKeyboardButton.WithCallbackData("✅ Kaydet", $"confirm:{pendingId}"),
+                InlineKeyboardButton.WithCallbackData("❌ İptal", $"cancel:{pendingId}")
+            ]
+        ]);
+
+        await botClient.SendMessage(
+            chatId,
+            preview,
+            replyMarkup: keyboard,
+            cancellationToken: cancellationToken);
+    }
+
+    private async Task HandleCallbackQueryAsync(
+        ITelegramBotClient botClient,
+        CallbackQuery callbackQuery,
+        CancellationToken cancellationToken)
+    {
+        long userId = callbackQuery.From.Id;
+
+        if (!_options.IsUserAllowed(userId))
+        {
+            await TryAnswerCallbackQueryAsync(
+                botClient, callbackQuery.Id, "⛔ Yetkisiz erişim.", showAlert: true, cancellationToken);
+            return;
+        }
+
+        string data = callbackQuery.Data ?? string.Empty;
+        string[] parts = data.Split(':', 2);
+        if (parts.Length != 2 || !Guid.TryParse(parts[1], out Guid pendingId))
+        {
+            await TryAnswerCallbackQueryAsync(
+                botClient, callbackQuery.Id, "Geçersiz buton verisi.", showAlert: false, cancellationToken);
+            return;
+        }
+
+        string action = parts[0];
+
+        try
+        {
+            await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
+            TransactionConfirmationService confirmationService =
+                scope.ServiceProvider.GetRequiredService<TransactionConfirmationService>();
+
+            string updatedMessageText;
+            string toastText;
+
+            if (string.Equals(action, "confirm", StringComparison.Ordinal))
+            {
+                Result<Transaction> result = await confirmationService.ConfirmAsync(userId, pendingId, cancellationToken);
+                if (result.IsSuccess)
+                {
+                    Transaction saved = result.Value;
+                    toastText = "Kaydedildi!";
+                    updatedMessageText = $"""
+                        ✅ Kaydedildi (#{saved.Id})
+
+                        {FormatTransactionSummary(saved)}
+                        """;
+                }
+                else
+                {
+                    toastText = "Onaylanamadı";
+                    updatedMessageText = $"⚠️ {result.Error}";
+                }
+            }
+            else if (string.Equals(action, "cancel", StringComparison.Ordinal))
+            {
+                Result result = await confirmationService.CancelAsync(userId, pendingId, cancellationToken);
+                toastText = result.IsSuccess ? "İptal edildi" : "İşlem yapılamadı";
+                updatedMessageText = result.IsSuccess
+                    ? "❌ İşlem iptal edildi, veritabanına kaydedilmedi."
+                    : $"⚠️ {result.Error}";
+            }
+            else
+            {
+                await TryAnswerCallbackQueryAsync(
+                    botClient, callbackQuery.Id, null, showAlert: false, cancellationToken);
+                return;
+            }
+
+            // 1. Önce Telegram sohbetindeki mesajı güncelle ve butonları kaldır
+            if (callbackQuery.Message is { } callbackMessage)
+            {
+                await botClient.EditMessageText(
+                    chatId: callbackMessage.Chat.Id,
+                    messageId: callbackMessage.Id,
+                    text: updatedMessageText,
+                    cancellationToken: cancellationToken);
+            }
+
+            // 2. Ardından callback animasyonunu güvenle kapat (süresi dolduysa zararsız logla)
+            await TryAnswerCallbackQueryAsync(
+                botClient, callbackQuery.Id, toastText, showAlert: false, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "CallbackQuery işlenirken hata oluştu. UserId: {UserId}", userId);
+            await TryAnswerCallbackQueryAsync(
+                botClient, callbackQuery.Id, "⚠️ Bir hata oluştu.", showAlert: true, cancellationToken);
+        }
+    }
+
+    private async Task TryAnswerCallbackQueryAsync(
+        ITelegramBotClient botClient,
+        string callbackQueryId,
+        string? text,
+        bool showAlert,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await botClient.AnswerCallbackQuery(
+                callbackQueryId,
+                text: text,
+                showAlert: showAlert,
+                cancellationToken: cancellationToken);
+        }
+        catch (ApiRequestException ex) when (ex.ErrorCode == 400)
+        {
+            _logger.LogWarning(
+                "CallbackQuery yanıt süresi dolmuş (zararsız 400): {Message}",
+                ex.Message);
+        }
+    }
+
+    private static bool TryGetReceiptFileInfo(
+        Message message,
+        out string fileId,
+        out string mimeType,
+        out long? fileSize)
+    {
+        if (message.Photo is { Length: > 0 } photos)
+        {
+            PhotoSize highestRes = photos[^1];
+            fileId = highestRes.FileId;
+            mimeType = "image/jpeg";
+            fileSize = highestRes.FileSize;
+            return true;
+        }
+
+        if (message.Document is { MimeType: { } docMime } doc &&
+            docMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        {
+            fileId = doc.FileId;
+            mimeType = docMime;
+            fileSize = doc.FileSize;
+            return true;
+        }
+
+        fileId = string.Empty;
+        mimeType = string.Empty;
+        fileSize = null;
+        return false;
+    }
+
+    private static string FormatTransactionSummary(Transaction tx)
+    {
+        string typeLabel = tx.Type == TransactionType.Income ? "🟢 Gelir" : "🔴 Gider";
+        string amountText = tx.Amount.ToString("N2", TurkishCulture);
+        string dateText = tx.TransactionDate.ToString("dd.MM.yyyy", TurkishCulture);
+
+        return $"""
+            • Tip: {typeLabel}
+            • Tutar: {amountText} {tx.Currency}
+            • Kategori: {tx.Category}
+            • Tarih: {dateText}
+            • Açıklama: {tx.Description}
+            """;
+    }
+
     private static Task SendStartMessageAsync(
         ITelegramBotClient botClient,
         long chatId,
@@ -173,8 +418,8 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
             🆔 Telegram Kullanıcı ID'n: {userId}
 
             Hemen deneyebilirsin:
-            • "Az önce Migros'tan 420 TL verdim"
-            • "Dün freelance işten 5000 TL geldi"
+            • Metin yaz: "Az önce Migros'tan 420 TL verdim"
+            • Fiş fotoğrafı gönder: 📷 (Gemini Vision otomatik okur!)
             • /son — Son 5 kaydını listele
             • /sil <id> — Sana ait bir kaydı sil
             • /help — Yardım menüsü
@@ -191,7 +436,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         const string reply = """
             📖 FinQuery Agent Yardım
 
-            • Serbest metin yazarak harcama/gelir çıkarımını test edebilirsin.
+            • Harcama/gelir eklemek için Türkçe mesaj yaz veya fiş fotoğrafı gönder, ardından ✅ Kaydet butonuna bas.
             • /son — Son 5 finansal kaydını getirir
             • /sil <id> — Belirtilen ID'li kaydını siler (ör. /sil 3)
             • /help — Bu yardım mesajını gösterir
