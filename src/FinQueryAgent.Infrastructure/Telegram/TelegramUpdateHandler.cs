@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
 using FinQueryAgent.Application.Abstractions;
+using FinQueryAgent.Application.Services;
+using FinQueryAgent.Domain.Common;
 using FinQueryAgent.Domain.Entities;
 using FinQueryAgent.Domain.Enums;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,6 +11,7 @@ using Microsoft.Extensions.Options;
 using Telegram.Bot;
 using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
 
 namespace FinQueryAgent.Infrastructure.Telegram;
 
@@ -62,7 +65,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         {
             await botClient.SendMessage(
                 chatId,
-                "📷 Fotoğraf/medya desteği Faz 4'te eklenecek. Şimdilik /start, /help veya /son komutlarını deneyebilirsin.",
+                "📷 Fiş fotoğrafı desteği bir sonraki adımda (Faz 4) aktif olacak. Şimdilik harcamalarını yazarak deneyebilirsin!",
                 cancellationToken: cancellationToken);
             return;
         }
@@ -99,10 +102,44 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
                 return;
             }
 
-            await botClient.SendMessage(
-                chatId,
-                $"✅ Mesajını aldım: \"{text}\"\n\n🤖 AI harcama çıkarımı ve Text-to-SQL sorgulama Faz 3 ve Faz 5'te aktif olacak. Şimdilik /son veya /help komutlarını kullanabilirsin.",
-                cancellationToken: cancellationToken);
+            // Serbest metin: Gemini/Ollama ile yapılandırılmış finansal veri çıkarımı
+            await botClient.SendChatAction(chatId, ChatAction.Typing, cancellationToken: cancellationToken);
+
+            TransactionExtractionService extractionService =
+                scope.ServiceProvider.GetRequiredService<TransactionExtractionService>();
+
+            Result<Transaction> extraction = await extractionService.ExtractFromTextAsync(
+                userId,
+                text,
+                cancellationToken);
+
+            if (extraction.IsFailure)
+            {
+                await botClient.SendMessage(
+                    chatId,
+                    $"🤔 Anlayamadım: {extraction.Error}",
+                    cancellationToken: cancellationToken);
+                return;
+            }
+
+            Transaction tx = extraction.Value;
+            string typeLabel = tx.Type == TransactionType.Income ? "🟢 Gelir" : "🔴 Gider";
+            string amountText = tx.Amount.ToString("N2", TurkishCulture);
+            string dateText = tx.TransactionDate.ToString("dd.MM.yyyy", TurkishCulture);
+
+            string preview = $"""
+                🤖 AI Çıkarımı (Önizleme):
+
+                • Tip: {typeLabel}
+                • Tutar: {amountText} {tx.Currency}
+                • Kategori: {tx.Category}
+                • Tarih: {dateText}
+                • Açıklama: {tx.Description}
+
+                (Bir sonraki adımda '✅ Kaydet / ❌ İptal' onay butonlarını ekleyeceğiz!)
+                """;
+
+            await botClient.SendMessage(chatId, preview, cancellationToken: cancellationToken);
         }
         catch (Exception ex)
         {
@@ -135,12 +172,12 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
 
             🆔 Telegram Kullanıcı ID'n: {userId}
 
-            Kullanılabilir komutlar:
-            • /son — Son 5 gelir/gider kaydını listele
+            Hemen deneyebilirsin:
+            • "Az önce Migros'tan 420 TL verdim"
+            • "Dün freelance işten 5000 TL geldi"
+            • /son — Son 5 kaydını listele
             • /sil <id> — Sana ait bir kaydı sil
             • /help — Yardım menüsü
-
-            (Doğal dil harcama kaydı, fiş fotoğrafı ve Text-to-SQL bir sonraki fazlarda açılacak!)
             """;
 
         return botClient.SendMessage(chatId, reply, cancellationToken: cancellationToken);
@@ -154,8 +191,8 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         const string reply = """
             📖 FinQuery Agent Yardım
 
-            • /start — Karşılama ve kullanıcı ID bilgisi
-            • /son — Son 5 finansal kaydını veritabanından getirir
+            • Serbest metin yazarak harcama/gelir çıkarımını test edebilirsin.
+            • /son — Son 5 finansal kaydını getirir
             • /sil <id> — Belirtilen ID'li kaydını siler (ör. /sil 3)
             • /help — Bu yardım mesajını gösterir
             """;
