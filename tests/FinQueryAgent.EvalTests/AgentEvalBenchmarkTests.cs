@@ -67,23 +67,25 @@ public sealed class AgentEvalBenchmarkTests(ITestOutputHelper output)
         foreach (ExtractionCase tc in dataset.ExtractionCases)
         {
             Stopwatch sw = Stopwatch.StartNew();
-            Result<Transaction> result = await extractionService.ExtractFromTextAsync(999999, tc.Input);
+            Result<IReadOnlyList<Transaction>> result = await extractionService.ExtractFromTextAsync(999999, tc.Input);
             sw.Stop();
             latenciesMs.Add(sw.ElapsedMilliseconds);
 
-            bool ok = result.IsSuccess
-                && string.Equals(result.Value.Type.ToString(), tc.ExpectedType, StringComparison.OrdinalIgnoreCase)
-                && result.Value.Amount == tc.ExpectedAmount
-                && string.Equals(result.Value.Category, tc.ExpectedCategory, StringComparison.Ordinal)
-                && result.Value.TransactionDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) == tc.ExpectedDate;
+            Transaction? first = result.IsSuccess && result.Value.Count > 0 ? result.Value[0] : null;
+            bool ok = first is not null
+                && result.Value.Count == 1
+                && string.Equals(first.Type.ToString(), tc.ExpectedType, StringComparison.OrdinalIgnoreCase)
+                && first.Amount == tc.ExpectedAmount
+                && string.Equals(first.Category, tc.ExpectedCategory, StringComparison.Ordinal)
+                && first.TransactionDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) == tc.ExpectedDate;
 
             if (ok)
             {
                 extractionPassed++;
             }
 
-            string detail = result.IsSuccess
-                ? $"{result.Value.Type} | {result.Value.Amount} | {result.Value.Category} | {result.Value.TransactionDate:yyyy-MM-dd}"
+            string detail = first is not null
+                ? $"{first.Type} | {first.Amount} | {first.Category} | {first.TransactionDate:yyyy-MM-dd} (Adet: {result.Value.Count})"
                 : $"HATA: {result.Error}";
             output.WriteLine($"[{(ok ? "PASS" : "FAIL")}] {tc.Id} ({sw.ElapsedMilliseconds}ms) -> {detail}");
 

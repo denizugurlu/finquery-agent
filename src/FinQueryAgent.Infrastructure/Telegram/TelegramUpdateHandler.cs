@@ -162,7 +162,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
                     TransactionExtractionService extractionService =
                         scope.ServiceProvider.GetRequiredService<TransactionExtractionService>();
 
-                    Result<Transaction> extraction = await extractionService.ExtractFromTextAsync(
+                    Result<IReadOnlyList<Transaction>> extraction = await extractionService.ExtractFromTextAsync(
                         userId,
                         text,
                         cancellationToken);
@@ -317,7 +317,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         TransactionExtractionService extractionService =
             serviceProvider.GetRequiredService<TransactionExtractionService>();
 
-        Result<Transaction> extraction = await extractionService.ExtractFromReceiptImageAsync(
+        Result<IReadOnlyList<Transaction>> extraction = await extractionService.ExtractFromReceiptImageAsync(
             userId,
             imageBytes,
             mimeType,
@@ -381,7 +381,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         TransactionExtractionService extractionService =
             serviceProvider.GetRequiredService<TransactionExtractionService>();
 
-        Result<Transaction> extraction = await extractionService.ExtractFromVoiceNoteAsync(
+        Result<IReadOnlyList<Transaction>> extraction = await extractionService.ExtractFromVoiceNoteAsync(
             userId,
             audioBytes,
             mimeType,
@@ -393,7 +393,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
     private static async Task SendDraftOrErrorAsync(
         ITelegramBotClient botClient,
         long chatId,
-        Result<Transaction> extraction,
+        Result<IReadOnlyList<Transaction>> extraction,
         IServiceProvider serviceProvider,
         CancellationToken cancellationToken)
     {
@@ -406,40 +406,46 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
             return;
         }
 
-        Transaction tx = extraction.Value;
+        IReadOnlyList<Transaction> transactions = extraction.Value;
         TransactionConfirmationService confirmationService =
             serviceProvider.GetRequiredService<TransactionConfirmationService>();
 
-        Guid pendingId = await confirmationService.CreateDraftAsync(tx, chatId, cancellationToken);
-
-        string sourceLabel = tx.SourceType switch
+        for (int i = 0; i < transactions.Count; i++)
         {
-            TransactionSource.ReceiptImage => "📷 Fiş Fotoğrafı",
-            TransactionSource.VoiceNote => "🎙️ Sesli Mesaj",
-            _ => "✍️ Metin"
-        };
+            Transaction tx = transactions[i];
+            Guid pendingId = await confirmationService.CreateDraftAsync(tx, chatId, cancellationToken);
 
-        string preview = $"""
-            🤖 İşlem Taslağı Hazır ({sourceLabel})
+            string sourceLabel = tx.SourceType switch
+            {
+                TransactionSource.ReceiptImage => "📷 Fiş Fotoğrafı",
+                TransactionSource.VoiceNote => "🎙️ Sesli Mesaj",
+                _ => "✍️ Metin"
+            };
 
-            {FormatTransactionSummary(tx)}
+            string batchBadge = transactions.Count > 1 ? $" [{i + 1}/{transactions.Count}]" : string.Empty;
 
-            Kaydetmek için onayla (15 dk geçerlidir):
-            """;
+            string preview = $"""
+                🤖 İşlem Taslağı Hazır{batchBadge} ({sourceLabel})
 
-        InlineKeyboardMarkup keyboard = new(
-        [
+                {FormatTransactionSummary(tx)}
+
+                Kaydetmek için onayla (15 dk geçerlidir):
+                """;
+
+            InlineKeyboardMarkup keyboard = new(
             [
-                InlineKeyboardButton.WithCallbackData("✅ Kaydet", $"confirm:{pendingId}"),
-                InlineKeyboardButton.WithCallbackData("❌ İptal", $"cancel:{pendingId}")
-            ]
-        ]);
+                [
+                    InlineKeyboardButton.WithCallbackData("✅ Kaydet", $"confirm:{pendingId}"),
+                    InlineKeyboardButton.WithCallbackData("❌ İptal", $"cancel:{pendingId}")
+                ]
+            ]);
 
-        await botClient.SendMessage(
-            chatId,
-            preview,
-            replyMarkup: keyboard,
-            cancellationToken: cancellationToken);
+            await botClient.SendMessage(
+                chatId,
+                preview,
+                replyMarkup: keyboard,
+                cancellationToken: cancellationToken);
+        }
     }
 
     private async Task HandleCallbackQueryAsync(

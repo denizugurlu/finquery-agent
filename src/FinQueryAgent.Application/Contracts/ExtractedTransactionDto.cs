@@ -2,14 +2,20 @@ using System.ComponentModel;
 
 namespace FinQueryAgent.Application.Contracts;
 
-public sealed class ExtractedTransactionDto
+public sealed class ExtractedTransactionBatchDto
 {
-    [Description("Metin veya fiş fotoğrafından geçerli bir gelir/gider tutarı okunabildiyse true, okunamadıysa false.")]
+    [Description("Metin, fiş fotoğrafı veya sesli mesajdan en az bir geçerli gelir/gider çıkarılabildiyse true, aksi hâlde false.")]
     public bool IsReadable { get; init; }
 
     [Description("IsReadable false ise neden okunamadığının kısa Türkçe açıklaması; true ise null.")]
     public string? UnreadableReason { get; init; }
 
+    [Description("Çıkarılan bir veya daha fazla gelir/gider işlemi listesi (tek mesajda en fazla 10 işlem).")]
+    public List<ExtractedTransactionItemDto> Transactions { get; init; } = [];
+}
+
+public sealed class ExtractedTransactionItemDto
+{
     [Description("İşlem tipi: Sadece 'Income' (gelir) veya 'Expense' (gider).")]
     public string Type { get; init; } = "Expense";
 
@@ -25,6 +31,6 @@ public sealed class ExtractedTransactionDto
     [Description("İşlemi özetleyen kısa ve temiz Türkçe açıklama (en fazla 100 karakter, ör. 'Migros haftalık alışveriş').")]
     public string Description { get; init; } = string.Empty;
 
-    [Description("İşlem tarihi YYYY-MM-DD biçiminde (ör. '2026-12-04'). Belirtilmemişse bugünün tarihi.")]
+    [Description("İşlem tarihi YYYY-MM-DD biçiminde (ör. '2026-12-07'). Belirtilmemişse bugünün tarihi.")]
     public string TransactionDate { get; init; } = string.Empty;
 }

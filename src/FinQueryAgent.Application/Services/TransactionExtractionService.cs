@@ -12,6 +12,8 @@ namespace FinQueryAgent.Application.Services;
 
 public sealed class TransactionExtractionService
 {
+    private const int MaxItemsPerMessage = 10;
+
     private static readonly ChatOptions ExtractionChatOptions = new()
     {
         Temperature = 0.0f
@@ -31,14 +33,14 @@ public sealed class TransactionExtractionService
         _logger = logger;
     }
 
-    public Task<Result<Transaction>> ExtractFromTextAsync(
+    public Task<Result<IReadOnlyList<Transaction>>> ExtractFromTextAsync(
         long telegramUserId,
         string userMessage,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(userMessage))
         {
-            return Task.FromResult(Result<Transaction>.Failure("İşlenecek metin boş olamaz."));
+            return Task.FromResult(Result<IReadOnlyList<Transaction>>.Failure("İşlenecek metin boş olamaz."));
         }
 
         DateOnly today = _clock.TodayInTurkey;
@@ -51,7 +53,7 @@ public sealed class TransactionExtractionService
         return ExecuteExtractionAsync(telegramUserId, messages, TransactionSource.Text, today, cancellationToken);
     }
 
-    public Task<Result<Transaction>> ExtractFromReceiptImageAsync(
+    public Task<Result<IReadOnlyList<Transaction>>> ExtractFromReceiptImageAsync(
         long telegramUserId,
         byte[] imageBytes,
         string mimeType,
@@ -60,7 +62,7 @@ public sealed class TransactionExtractionService
     {
         if (imageBytes.Length == 0)
         {
-            return Task.FromResult(Result<Transaction>.Failure("Gönderilen görsel boş görünüyor."));
+            return Task.FromResult(Result<IReadOnlyList<Transaction>>.Failure("Gönderilen görsel boş görünüyor."));
         }
 
         DateOnly today = _clock.TodayInTurkey;
@@ -85,7 +87,7 @@ public sealed class TransactionExtractionService
         return ExecuteExtractionAsync(telegramUserId, messages, TransactionSource.ReceiptImage, today, cancellationToken);
     }
 
-    public Task<Result<Transaction>> ExtractFromVoiceNoteAsync(
+    public Task<Result<IReadOnlyList<Transaction>>> ExtractFromVoiceNoteAsync(
         long telegramUserId,
         byte[] audioBytes,
         string mimeType,
@@ -93,7 +95,7 @@ public sealed class TransactionExtractionService
     {
         if (audioBytes.Length == 0)
         {
-            return Task.FromResult(Result<Transaction>.Failure("Gönderilen ses kaydı boş görünüyor."));
+            return Task.FromResult(Result<IReadOnlyList<Transaction>>.Failure("Gönderilen ses kaydı boş görünüyor."));
         }
 
         DateOnly today = _clock.TodayInTurkey;
@@ -101,7 +103,7 @@ public sealed class TransactionExtractionService
         ChatMessage userMessage = new(
             ChatRole.User,
             [
-                new TextContent("Bu Türkçe sesli mesajı dinle ve içindeki gelir/gider bilgisini yapılandırılmış JSON olarak çıkar."),
+                new TextContent("Bu Türkçe sesli mesajı dinle ve içindeki tüm gelir/gider işlemlerini yapılandırılmış JSON listesi olarak çıkar."),
                 new DataContent(audioBytes, mimeType)
             ]);
 
@@ -114,46 +116,80 @@ public sealed class TransactionExtractionService
         return ExecuteExtractionAsync(telegramUserId, messages, TransactionSource.VoiceNote, today, cancellationToken);
     }
 
-    private async Task<Result<Transaction>> ExecuteExtractionAsync(
+    private async Task<Result<IReadOnlyList<Transaction>>> ExecuteExtractionAsync(
         long telegramUserId,
         IReadOnlyList<ChatMessage> messages,
         TransactionSource source,
         DateOnly todayInTurkey,
         CancellationToken cancellationToken)
     {
-        ChatResponse<ExtractedTransactionDto> response = await _chatClient.GetResponseAsync<ExtractedTransactionDto>(
-            messages,
-            options: ExtractionChatOptions,
-            useJsonSchemaResponseFormat: true,
-            cancellationToken: cancellationToken);
+        ChatResponse<ExtractedTransactionBatchDto> response =
+            await _chatClient.GetResponseAsync<ExtractedTransactionBatchDto>(
+                messages,
+                options: ExtractionChatOptions,
+                useJsonSchemaResponseFormat: true,
+                cancellationToken: cancellationToken);
 
-        if (!response.TryGetResult(out ExtractedTransactionDto? dto) || dto is null)
+        if (!response.TryGetResult(out ExtractedTransactionBatchDto? batch) || batch is null)
         {
             _logger.LogWarning(
                 "AI yapılandırılmış JSON döndüremedi. UserId: {UserId}, Source: {Source}",
                 telegramUserId,
                 source);
-            return Result<Transaction>.Failure(
+            return Result<IReadOnlyList<Transaction>>.Failure(
                 "Mesajından tutar ve işlem bilgisi çıkarılamadı. Örnek: 'Markete 420 TL verdim'.");
         }
 
-        return MapAndValidate(telegramUserId, dto, source, todayInTurkey);
+        return MapAndValidateBatch(telegramUserId, batch, source, todayInTurkey);
     }
 
-    private Result<Transaction> MapAndValidate(
+    private Result<IReadOnlyList<Transaction>> MapAndValidateBatch(
         long telegramUserId,
-        ExtractedTransactionDto dto,
+        ExtractedTransactionBatchDto batch,
         TransactionSource source,
         DateOnly todayInTurkey)
     {
-        if (!dto.IsReadable)
+        if (!batch.IsReadable || batch.Transactions.Count == 0)
         {
-            string reason = string.IsNullOrWhiteSpace(dto.UnreadableReason)
+            string reason = string.IsNullOrWhiteSpace(batch.UnreadableReason)
                 ? "Mesajda geçerli bir gelir veya gider tutarı bulunamadı."
-                : dto.UnreadableReason.Trim();
-            return Result<Transaction>.Failure(reason);
+                : batch.UnreadableReason.Trim();
+            return Result<IReadOnlyList<Transaction>>.Failure(reason);
         }
 
+        List<Transaction> validated = [];
+
+        foreach (ExtractedTransactionItemDto item in batch.Transactions.Take(MaxItemsPerMessage))
+        {
+            Result<Transaction> txResult = MapAndValidateItem(telegramUserId, item, source, todayInTurkey);
+            if (txResult.IsSuccess)
+            {
+                validated.Add(txResult.Value);
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "Toplu çıkarımda geçersiz öğe atlandı. UserId: {UserId}, Reason: {Reason}",
+                    telegramUserId,
+                    txResult.Error);
+            }
+        }
+
+        if (validated.Count == 0)
+        {
+            return Result<IReadOnlyList<Transaction>>.Failure(
+                "Çıkarılan işlemler doğrulama kurallarından geçemedi. Lütfen tutar ve açıklamayı netleştirerek tekrar gönder.");
+        }
+
+        return Result<IReadOnlyList<Transaction>>.Success(validated);
+    }
+
+    private Result<Transaction> MapAndValidateItem(
+        long telegramUserId,
+        ExtractedTransactionItemDto dto,
+        TransactionSource source,
+        DateOnly todayInTurkey)
+    {
         if (!Enum.TryParse<TransactionType>(dto.Type, ignoreCase: true, out TransactionType parsedType) ||
             !Enum.IsDefined(parsedType))
         {
