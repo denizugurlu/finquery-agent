@@ -9,6 +9,9 @@ public static class DependencyInjection
     public static IServiceCollection AddApplication(this IServiceCollection services)
     {
         services.AddSingleton<SqlSafetyValidator>();
+        services.AddSingleton<UserRateLimiter>();
+        services.AddSingleton<CsvExportService>();
+
         services.AddScoped<IntentRoutingService>();
         services.AddScoped<TransactionExtractionService>();
         services.AddScoped<TransactionConfirmationService>();

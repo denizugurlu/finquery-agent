@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using FinQueryAgent.Application.Abstractions;
 using FinQueryAgent.Application.Contracts;
+using FinQueryAgent.Application.Security;
 using FinQueryAgent.Application.Services;
 using FinQueryAgent.Domain.Common;
 using FinQueryAgent.Domain.Entities;
@@ -70,9 +71,14 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         {
             await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
 
-            // 1. Fiş fotoğrafı (Intent Routing atlanır, doğrudan Vision çıkarımına gider — ekstra API isteği yemez!)
+            // 1. Fiş fotoğrafı (AI çağrısı öncesi hız sınırı kontrolü ile)
             if (TryGetReceiptFileInfo(message, out string fileId, out string mimeType, out long? fileSize))
             {
+                if (!await CheckRateLimitAsync(botClient, chatId, userId, scope.ServiceProvider, cancellationToken))
+                {
+                    return;
+                }
+
                 await HandleReceiptImageAsync(
                     botClient, chatId, userId, fileId, mimeType, fileSize, message.Caption, scope.ServiceProvider, cancellationToken);
                 return;
@@ -116,7 +122,18 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
                 return;
             }
 
-            // 2. Serbest metin -> Intent Router -> İlgili AI Ajan Akışı
+            if (text.StartsWith("/export", StringComparison.OrdinalIgnoreCase))
+            {
+                await HandleExportCommandAsync(botClient, chatId, userId, repository, scope.ServiceProvider, cancellationToken);
+                return;
+            }
+
+            // 2. Serbest metin -> Hız Sınırı -> Intent Router -> İlgili AI Ajan Akışı
+            if (!await CheckRateLimitAsync(botClient, chatId, userId, scope.ServiceProvider, cancellationToken))
+            {
+                return;
+            }
+
             await botClient.SendChatAction(chatId, ChatAction.Typing, cancellationToken: cancellationToken);
 
             IntentRoutingService routingService =
@@ -181,6 +198,65 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
     {
         _logger.LogError(exception, "Telegram polling hatası. Kaynak: {Source}", source);
         return Task.CompletedTask;
+    }
+
+    private async Task<bool> CheckRateLimitAsync(
+        ITelegramBotClient botClient,
+        long chatId,
+        long userId,
+        IServiceProvider serviceProvider,
+        CancellationToken cancellationToken)
+    {
+        UserRateLimiter rateLimiter = serviceProvider.GetRequiredService<UserRateLimiter>();
+        RateLimitDecision decision = rateLimiter.TryAcquire(userId);
+
+        if (decision.IsAllowed)
+        {
+            return true;
+        }
+
+        _logger.LogWarning(
+            "Rate limit aşıldı. UserId: {UserId}, RetryAfterSeconds: {RetryAfter}",
+            userId,
+            decision.RetryAfterSeconds);
+
+        await botClient.SendMessage(
+            chatId,
+            $"⏳ Çok hızlı AI isteği gönderiyorsun. Lütfen {decision.RetryAfterSeconds} saniye sonra tekrar dene.",
+            cancellationToken: cancellationToken);
+        return false;
+    }
+
+    private static async Task HandleExportCommandAsync(
+        ITelegramBotClient botClient,
+        long chatId,
+        long userId,
+        ITransactionRepository repository,
+        IServiceProvider serviceProvider,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<Transaction> transactions = await repository.GetAllByUserAsync(userId, cancellationToken);
+        if (transactions.Count == 0)
+        {
+            await botClient.SendMessage(
+                chatId,
+                "📭 Dışa aktarılacak kayıt bulunamadı.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        CsvExportService csvExportService = serviceProvider.GetRequiredService<CsvExportService>();
+        IClock clock = serviceProvider.GetRequiredService<IClock>();
+
+        byte[] csvBytes = csvExportService.ExportTransactions(transactions);
+        string fileName = $"finquery_export_{clock.TodayInTurkey:yyyy-MM-dd}.csv";
+
+        await using MemoryStream stream = new(csvBytes);
+        await botClient.SendDocument(
+            chatId: chatId,
+            document: InputFile.FromStream(stream, fileName),
+            caption: $"📦 Toplam {transactions.Count} kaydın Excel uyumlu CSV olarak dışa aktarıldı.",
+            cancellationToken: cancellationToken);
     }
 
     private async Task HandleReceiptImageAsync(
@@ -456,6 +532,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
             • 📊 Doğal dille sor (Text-to-SQL): "Bu ay kategoriye göre toplam kaç TL harcadım?"
             • /son — Son 5 kaydını listele
             • /sil <id> — Sana ait bir kaydı sil
+            • /export — Tüm kayıtlarını CSV yedeği olarak indir
             • /help — Yardım menüsü
             """;
 
@@ -475,6 +552,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
             • 📊 Soru sor: "Toplam kaç TL harcadım?", "En pahalı harcamam hangisi?"
             • /son — Son 5 finansal kaydını getirir
             • /sil <id> — Belirtilen ID'li kaydını siler (ör. /sil 3)
+            • /export — Tüm kayıtlarını Excel uyumlu CSV olarak gönderir
             • /help — Bu yardım mesajını gösterir
             """;
 
