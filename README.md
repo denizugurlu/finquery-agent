@@ -3,6 +3,7 @@
 **Telegram Üzerinden Multimodal Kişisel Finans & Güvenli Text-to-SQL Yapay Zekâ Ajanı**  
 **.NET 10 (LTS)**, **PostgreSQL 16 (RLS)**, **Microsoft.Extensions.AI (`IChatClient`)**, **Gemini API / Ollama** ve **Docker Compose** ile geliştirilmiştir.
 
+[![CI](https://github.com/denizugurlu/finquery-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/denizugurlu/finquery-agent/actions/workflows/ci.yml)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0%20LTS-512BD4?logo=dotnet)](https://dotnet.microsoft.com/)
 [![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16%20RLS-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
@@ -15,7 +16,7 @@
 
 **FinQuery Agent**, ayrı bir web arayüzüne ihtiyaç duymadan Telegram'ı kişisel finans defterine ve doğal dille çalışan bir veri analizi motoruna dönüştürür. Basit bir "prompt gönder / yanıt al" sarmalayıcısı yerine gerçek üretim (production) AI mühendisliği desenlerini uçtan uca uygular:
 
-- **Multimodal Yapılandırılmış Veri Çıkarımı (Structured Output):** Serbest Türkçe mesajları (*"Az önce Migros'tan 420,50 TL verdim"*) ve **fiş fotoğraflarını** (Vision OCR) JSON şema zorlamasıyla tip-güvenli ve Domain kurallarıyla doğrulanmış C# kayıtlarına dönüştürür.
+- **3-Modaliteli Yapılandırılmış Veri Çıkarımı (Text + Vision + Audio):** Serbest Türkçe mesajları (*"Hesabıma 6000 TL geldi, 500 TL'sini markete verdim"*), **sesli mesajları** (`audio/ogg`, doğrudan çoklu işlem çıkarımı) ve **fiş fotoğraflarını** (Vision OCR) JSON şema zorlamasıyla tip-güvenli ve Domain kurallarıyla doğrulanmış C# kayıtlarına dönüştürür.
 - **Human-in-the-Loop Onay Akışı:** AI'ın çıkardığı taslakları doğrudan kesin kayıt yapmak yerine PostgreSQL `JSONB` tablosunda (`pending_transactions`, 15 dk TTL) tutar; Telegram Inline Keyboard (`✅ Kaydet` / `❌ İptal`) butonları ve atomik SQL durum geçişiyle çift tıklamada mükerrer kaydı engeller.
 - **Güvenli Text-to-SQL Ajan Döngüsü:** Doğal Türkçe soruları (*"Geçen hafta Yeme-İçme kategorisinde kaç TL harcadım?"*) **4 bağımsız güvenlik katmanından** geçen PostgreSQL `SELECT` sorgularına çevirir; SQL hatası çıkarsa **en fazla 2 denemeli Self-Correction döngüsü** ile kendi sorgusunu düzeltir ve tüm sorguları `query_logs` tablosuna kaydeder.
 - **Sağlayıcıdan Bağımsız (Provider-Agnostic) AI Mimarisi:** `Microsoft.Extensions.AI` (`IChatClient`) ve özel `DelegatingChatClient` retry middleware'i (`429`/`503` için Exponential Backoff + Jitter) kullanır. Tek satır `.env` değişikliğiyle bulut **Google Gemini API** ile lokal GPU üzerinde çalışan **Ollama** modelleri arasında kod değiştirmeden geçiş yapılabilir.
@@ -27,11 +28,11 @@
 
 ```mermaid
 flowchart TD
-    TG["Telegram Kullanıcısı (Metin / Fiş Fotoğrafı / Komutlar)"] -->|"Long Polling"| BOT["FinQueryAgent.Worker (.NET 10)"]
+    TG["Telegram Kullanıcısı (Metin / Sesli Mesaj / Fiş / Komutlar)"] -->|"Long Polling"| BOT["FinQueryAgent.Worker (.NET 10)"]
     BOT --> RL["UserRateLimiter (Sliding Window)"]
     RL --> ROUTER["IntentRoutingService (IChatClient)"]
 
-    ROUTER -->|"AddTransaction / Fotoğraf"| EXT["TransactionExtractionService (JSON Schema + Domain Kuralları)"]
+    ROUTER -->|"AddTransaction / Ses / Fotoğraf"| EXT["TransactionExtractionService (Çoklu İşlem + JSON Schema)"]
     EXT --> DRAFT["pending_transactions (JSONB, 15 dk TTL)"]
     DRAFT -->|"Onayla (Atomik Güncelleme)"| APP_DB[("PostgreSQL: app_user (CRUD)")]
 
@@ -127,7 +128,8 @@ docker exec -it finquery-ollama ollama pull qwen2.5:14b
 
 ## Telegram Komutları ve Kullanım Örnekleri
 
-- **Metinle Harcama / Gelir Ekle:** `"Az önce Migros'tan 420,50 TL'ye alışveriş yaptım"` / `"Dün freelance işten 5000 TL geldi"`
+- **Metinle Harcama / Gelir Ekle (Tekli veya Çoklu):** `"Az önce Migros'tan 420,50 TL'ye alışveriş yaptım"` veya `"Hesabıma 6000 TL geldi, 500 TL'sini markete verdim"`
+- **Sesli Mesaj Gönder (Audio Multimodal):** Mikrofonla konuş (max 60 sn) -> AI dinleyip tüm işlemleri ayrı onay kartlarıyla sunar -> **`✅ Kaydet`**
 - **Fiş Fotoğrafı Gönder (Vision):** Herhangi bir fiş fotoğrafını doğrudan gönder -> çıkarılan alanları kontrol et -> **`✅ Kaydet`** butonuna bas
 - **Doğal Dille Soru Sor (Text-to-SQL):** `"Bu hafta Yeme-İçme kategorisinde toplam kaç TL harcadım?"`, `"En pahalı harcamam hangisiydi?"`
 - **`/son`** — Son 5 kaydını listeler (doğrudan DB sorgusu, sıfır AI kotası)

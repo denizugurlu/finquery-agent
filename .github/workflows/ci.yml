@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build & Unit Tests (.NET 10)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore FinQueryAgent.sln
+
+      - name: Build solution (Release)
+        run: dotnet build FinQueryAgent.sln --configuration Release --no-restore
+
+      - name: Run offline unit & SQL security tests
+        run: dotnet test FinQueryAgent.sln --configuration Release --no-build --filter "Category!=Eval" --verbosity normal
+
+  docker-build:
+    name: Verify Production Dockerfile
+    runs-on: ubuntu-latest
+    needs: build-and-test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Worker Docker image
+        run: docker build -f src/FinQueryAgent.Worker/Dockerfile -t finquery-agent:ci .
