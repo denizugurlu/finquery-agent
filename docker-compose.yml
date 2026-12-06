@@ -24,6 +24,20 @@ services:
       timeout: 3s
       retries: 10
 
+  finquery-bot:
+    build:
+      context: .
+      dockerfile: src/FinQueryAgent.Worker/Dockerfile
+    container_name: finquery-bot
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      Database__AppConnectionString: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-finquery};Username=${DB_APP_USER:-app_user};Password=${DB_APP_PASSWORD:?DB_APP_PASSWORD must be set in .env};GSS Encryption Mode=Disable"
+      Database__ReadOnlyConnectionString: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-finquery};Username=${DB_READONLY_USER:-readonly_user};Password=${DB_READONLY_PASSWORD:?DB_READONLY_PASSWORD must be set in .env};GSS Encryption Mode=Disable"
   ollama:
     image: ollama/ollama:latest
     container_name: finquery-ollama
@@ -34,6 +48,15 @@ services:
       - "11434:11434"
     volumes:
       - ollama_data:/root/.ollama
+    # Okul PC'sinde (Ubuntu + NVIDIA RTX 5060 Ti + nvidia-container-toolkit) GPU açmak için
+    # aşağıdaki deploy bloğunun yorum işaretlerini (#) kaldırabilirsin:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
 
 volumes:
   pgdata:
