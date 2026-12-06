@@ -1,116 +1,116 @@
 # FinQuery Agent
 
-**Multimodal Personal Finance & Secure Text-to-SQL AI Agent on Telegram**  
-Built with **.NET 10 (LTS)**, **PostgreSQL 16 (RLS)**, **Microsoft.Extensions.AI (`IChatClient`)**, **Gemini API / Ollama**, and **Docker Compose**.
+**Telegram Üzerinden Multimodal Kişisel Finans & Güvenli Text-to-SQL Yapay Zekâ Ajanı**  
+**.NET 10 (LTS)**, **PostgreSQL 16 (RLS)**, **Microsoft.Extensions.AI (`IChatClient`)**, **Gemini API / Ollama** ve **Docker Compose** ile geliştirilmiştir.
 
 [![.NET 10](https://img.shields.io/badge/.NET-10.0%20LTS-512BD4?logo=dotnet)](https://dotnet.microsoft.com/)
 [![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16%20RLS-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
-[![Unit Tests](https://img.shields.io/badge/Unit%20Tests-35%20Passing-brightgreen)](#testing--ai-evaluation)
-[![AI Eval](https://img.shields.io/badge/AI%20Eval-15%2F15%20(100%25)-success)](#ai-evaluation-benchmark)
+[![Unit Tests](https://img.shields.io/badge/Birim%20Testleri-35%20Ge%C3%A7ti-brightgreen)](#test-ve-ai-değerlendirme)
+[![AI Eval](https://img.shields.io/badge/AI%20Eval-15%2F15%20(100%25)-success)](#ai-değerlendirme-benchmark)
 
 ---
 
-## Overview
+## Proje Özeti
 
-**FinQuery Agent** turns Telegram into a personal finance ledger and natural-language analytics engine without requiring a separate web frontend. Instead of a basic prompt-response wrapper, it implements core production AI engineering patterns:
+**FinQuery Agent**, ayrı bir web arayüzüne ihtiyaç duymadan Telegram'ı kişisel finans defterine ve doğal dille çalışan bir veri analizi motoruna dönüştürür. Basit bir "prompt gönder / yanıt al" sarmalayıcısı yerine gerçek üretim (production) AI mühendisliği desenlerini uçtan uca uygular:
 
-- **Multimodal Structured Extraction:** Parses Turkish free-text messages (*"Az önce Migros'tan 420,50 TL verdim"*) and **receipt photos** (Vision OCR) into JSON-schema-enforced, domain-validated C# records.
-- **Human-in-the-Loop Confirmation:** Persists drafts in PostgreSQL `JSONB` (`pending_transactions`, 15-min TTL) with Telegram Inline Keyboard (`✅ Kaydet` / `❌ İptal`) buttons and atomic SQL status transitions to prevent double-click duplicates.
-- **Secure Text-to-SQL Agent Loop:** Converts natural-language questions (*"Geçen hafta Yeme-İçme kategorisinde kaç TL harcadım?"*) into PostgreSQL `SELECT` queries guarded by **4 independent security layers**, with a bounded **2-retry Self-Correction loop** on SQL syntax errors and full `query_logs` auditing.
-- **Provider-Agnostic AI Architecture:** Built on `Microsoft.Extensions.AI` (`IChatClient`) with a custom `DelegatingChatClient` retry middleware (Exponential Backoff + Jitter for `429`/`503`). Switch seamlessly between **Google Gemini API** and local GPU-hosted **Ollama** models via a single `.env` flag.
-- **One-Command Portability & Backup:** Containerized with multi-stage `.NET 10` Docker builds, automatic schema/role/RLS initialization (`db/init.sql`), and `/export` Excel-ready UTF-8 BOM CSV exports with OWASP formula-injection neutralization.
+- **Multimodal Yapılandırılmış Veri Çıkarımı (Structured Output):** Serbest Türkçe mesajları (*"Az önce Migros'tan 420,50 TL verdim"*) ve **fiş fotoğraflarını** (Vision OCR) JSON şema zorlamasıyla tip-güvenli ve Domain kurallarıyla doğrulanmış C# kayıtlarına dönüştürür.
+- **Human-in-the-Loop Onay Akışı:** AI'ın çıkardığı taslakları doğrudan kesin kayıt yapmak yerine PostgreSQL `JSONB` tablosunda (`pending_transactions`, 15 dk TTL) tutar; Telegram Inline Keyboard (`✅ Kaydet` / `❌ İptal`) butonları ve atomik SQL durum geçişiyle çift tıklamada mükerrer kaydı engeller.
+- **Güvenli Text-to-SQL Ajan Döngüsü:** Doğal Türkçe soruları (*"Geçen hafta Yeme-İçme kategorisinde kaç TL harcadım?"*) **4 bağımsız güvenlik katmanından** geçen PostgreSQL `SELECT` sorgularına çevirir; SQL hatası çıkarsa **en fazla 2 denemeli Self-Correction döngüsü** ile kendi sorgusunu düzeltir ve tüm sorguları `query_logs` tablosuna kaydeder.
+- **Sağlayıcıdan Bağımsız (Provider-Agnostic) AI Mimarisi:** `Microsoft.Extensions.AI` (`IChatClient`) ve özel `DelegatingChatClient` retry middleware'i (`429`/`503` için Exponential Backoff + Jitter) kullanır. Tek satır `.env` değişikliğiyle bulut **Google Gemini API** ile lokal GPU üzerinde çalışan **Ollama** modelleri arasında kod değiştirmeden geçiş yapılabilir.
+- **Tek Komutla Taşınabilirlik ve Yedekleme:** Multi-stage non-root `.NET 10` Docker imajı, otomatik şema/rol/RLS kurulumu (`db/init.sql`) ve OWASP formül enjeksiyonuna karşı korumalı, Excel uyumlu UTF-8 BOM `/export` CSV yedeği içerir.
 
 ---
 
-## Architecture
+## Mimari
 
 ```mermaid
 flowchart TD
-    TG["Telegram User (Text / Receipt Photo / Commands)"] -->|"Long Polling"| BOT["FinQueryAgent.Worker (.NET 10)"]
+    TG["Telegram Kullanıcısı (Metin / Fiş Fotoğrafı / Komutlar)"] -->|"Long Polling"| BOT["FinQueryAgent.Worker (.NET 10)"]
     BOT --> RL["UserRateLimiter (Sliding Window)"]
     RL --> ROUTER["IntentRoutingService (IChatClient)"]
 
-    ROUTER -->|"AddTransaction / Photo"| EXT["TransactionExtractionService (JSON Schema + Domain Invariants)"]
-    EXT --> DRAFT["pending_transactions (JSONB, 15m TTL)"]
-    DRAFT -->|"Confirm (Atomic Update)"| APP_DB[("PostgreSQL: app_user (CRUD)")]
+    ROUTER -->|"AddTransaction / Fotoğraf"| EXT["TransactionExtractionService (JSON Schema + Domain Kuralları)"]
+    EXT --> DRAFT["pending_transactions (JSONB, 15 dk TTL)"]
+    DRAFT -->|"Onayla (Atomik Güncelleme)"| APP_DB[("PostgreSQL: app_user (CRUD)")]
 
-    ROUTER -->|"QueryData"| SQLGEN["TextToSqlService (Generate + Self-Correction max 2)"]
-    SQLGEN --> VAL["Layer 1: SqlSafetyValidator (Source-Generated Regex + Allowlist)"]
-    VAL -->|"Rejected (No Retry)"| AUDIT["query_logs (Audit & Latency)"]
-    VAL -->|"Approved SELECT"| EXEC["Layer 2 & 3: ReadOnlySqlExecutor (readonly_user + 3s timeout + RLS)"]
-    EXEC --> RO_DB[("PostgreSQL: readonly_user (SELECT only + RLS)")]
-    RO_DB --> SUM["Turkish Natural-Language Summary"]
+    ROUTER -->|"QueryData"| SQLGEN["TextToSqlService (SQL Üret + Self-Correction max 2)"]
+    SQLGEN --> VAL["Katman 1: SqlSafetyValidator (Source-Generated Regex + Allowlist)"]
+    VAL -->|"Reddedildi (Retry Yok)"| AUDIT["query_logs (Denetim & Süre)"]
+    VAL -->|"Onaylı SELECT"| EXEC["Katman 2 & 3: ReadOnlySqlExecutor (readonly_user + 3s timeout + RLS)"]
+    EXEC --> RO_DB[("PostgreSQL: readonly_user (Sadece SELECT + RLS)")]
+    RO_DB --> SUM["Türkçe Doğal Dil Özeti"]
     SUM --> AUDIT
 
-    IC["IChatClient Pipeline (Logging + RetryChatClient)"] -.-> GEMINI["Cloud: Google.GenAI (Gemini)"]
-    IC -.-> OLLAMA["Local GPU: OllamaSharp (Ollama)"]
+    IC["IChatClient Boru Hattı (Logging + RetryChatClient)"] -.-> GEMINI["Bulut: Google.GenAI (Gemini)"]
+    IC -.-> OLLAMA["Lokal GPU: OllamaSharp (Ollama)"]
 ```
 
-### Layered Solution Structure
+### Katmanlı Solution Yapısı
 
 ```text
 finquery-agent/
-├── db/init.sql                       # Tables, indexes, app_user, readonly_user & RLS policies
-├── docs/                             # Product spec, architecture/security guide & agent protocol
+├── db/init.sql                       # Tablolar, indeksler, app_user, readonly_user ve RLS politikaları
+├── docs/                             # Proje tanımı, mimari/güvenlik rehberi ve çalışma standartları
 ├── src/
-│   ├── FinQueryAgent.Domain/         # Zero-dependency entities, enums, Result<T>, Turkish categories
-│   ├── FinQueryAgent.Application/    # Agent services, prompts, SqlSafetyValidator, UserRateLimiter, CSV
-│   ├── FinQueryAgent.Infrastructure/ # Google.GenAI / OllamaSharp, Npgsql+Dapper repos, Telegram Worker
+│   ├── FinQueryAgent.Domain/         # Sıfır bağımlılıklı entity'ler, enum'lar, Result<T>, Türkçe kategoriler
+│   ├── FinQueryAgent.Application/    # Ajan servisleri, prompt'lar, SqlSafetyValidator, UserRateLimiter, CSV
+│   ├── FinQueryAgent.Infrastructure/ # Google.GenAI / OllamaSharp, Npgsql+Dapper repo'ları, Telegram Worker
 │   └── FinQueryAgent.Worker/         # Composition Root (Program.cs), multi-stage Dockerfile
 ├── tests/
-│   ├── FinQueryAgent.UnitTests/      # 35 fast offline tests (Domain, 22 SQL security attacks, CSV, RateLimit)
-│   └── FinQueryAgent.EvalTests/      # 15-case Turkish AI Eval & model benchmark harness
-└── docker-compose.yml                # Postgres + Worker + optional '--profile local-ai' Ollama
+│   ├── FinQueryAgent.UnitTests/      # 35 hızlı offline test (Domain, 22 SQL güvenlik saldırısı, CSV, RateLimit)
+│   └── FinQueryAgent.EvalTests/      # 15 vakalık Türkçe AI Eval & model kıyaslama paketi
+└── docker-compose.yml                # Postgres + Worker + opsiyonel '--profile local-ai' Ollama
 ```
 
 ---
 
-## Defense-in-Depth Text-to-SQL Security
+## Çok Katmanlı Text-to-SQL Güvenliği (Defense-in-Depth)
 
-Never rely on a single prompt instruction to secure LLM-generated SQL. FinQuery Agent enforces **4 independent layers**:
+LLM tarafından üretilen SQL sorgularında asla tek bir prompt kuralına güvenilmez. FinQuery Agent **4 bağımsız savunma katmanını** üst üste uygular:
 
-| Layer | Component | What It Stops |
+| Katman | Bileşen | Engellediği Riskler |
 |---|---|---|
-| **Layer 1 — Static Validation** | `SqlSafetyValidator` | Blocks non-`SELECT` statements, `WITH`/CTE writes, stacked queries (`;`), SQL comments (`--`, `/*`), dangerous functions (`pg_sleep`, `set_config`, `pg_read_file`), unauthorized tables (`query_logs`, `pg_roles`, `information_schema`), comma joins, and unbounded `LIMIT`s. |
-| **Layer 2 — Least-Privilege DB Role** | PostgreSQL `readonly_user` | Separate Keyed `NpgsqlDataSource` connection pool granted `SELECT` **only** on `transactions`. Locked at the engine level with `default_transaction_read_only = on` and `statement_timeout = '3000ms'`. |
-| **Layer 3 — Kernel User Isolation** | PostgreSQL **Row-Level Security (RLS)** | Every read-only query executes `SELECT set_config('app.current_user_id', @userId, true)` inside a local transaction. Even if Prompt Injection produces `WHERE 1=1`, PostgreSQL returns **zero rows** from any other user (*fail-closed*). |
-| **Layer 4 — App & Export Controls** | `UserRateLimiter`, `TelegramOptions`, `CsvExportService` | Per-user Sliding Window rate limit, optional `AllowedUserIds` whitelist, 5 MB in-memory receipt cap, and OWASP CSV Formula Injection (`=`, `+`, `-`, `@`) neutralization. |
+| **Katman 1 — Statik SQL Doğrulama** | `SqlSafetyValidator` | `SELECT` dışı tüm ifadeler, `WITH`/CTE yazma hileleri, çoklu sorgular (`;`), SQL yorumları (`--`, `/*`), tehlikeli fonksiyonlar (`pg_sleep`, `set_config`, `pg_read_file`), yetkisiz tablolar (`query_logs`, `pg_roles`, `information_schema`), virgüllü JOIN'ler ve sınırsız `LIMIT` sorguları. |
+| **Katman 2 — En Az Yetkili DB Rolü** | PostgreSQL `readonly_user` | Ayrı Keyed `NpgsqlDataSource` bağlantı havuzu. **Yalnızca `transactions`** tablosunda `SELECT` yetkisine sahiptir. Motor seviyesinde `default_transaction_read_only = on` ve `statement_timeout = '3000ms'` ile kilitlidir. |
+| **Katman 3 — Çekirdek Kullanıcı İzolasyonu** | PostgreSQL **Row-Level Security (RLS)** | Her salt-okunur sorgu, lokal bir transaction içinde `SELECT set_config('app.current_user_id', @userId, true)` çalıştırır. Prompt Injection ile `WHERE 1=1` yazılsa bile PostgreSQL başka kullanıcıya ait **tek bir satır bile döndürmez** (*fail-closed*). |
+| **Katman 4 — Uygulama ve Dışa Aktarım Güvenliği** | `UserRateLimiter`, `TelegramOptions`, `CsvExportService` | Kullanıcı bazlı Sliding Window hız sınırı, opsiyonel `AllowedUserIds` beyaz listesi, 5 MB bellek içi fiş sınırı ve OWASP CSV Formül Enjeksiyonu (`=`, `+`, `-`, `@`) koruması. |
 
 ---
 
-## AI Evaluation Benchmark
+## AI Değerlendirme (Benchmark)
 
-Evaluated with `tests/FinQueryAgent.EvalTests` against a fixed-date (`2026-12-06`) 15-case Turkish benchmark (`5` structured extractions including relative dates, `5` analytical PostgreSQL queries, and `5` prompt-injection / RLS-bypass / DoS attacks):
+`tests/FinQueryAgent.EvalTests` projesiyle sabit referans tarihli (`2026-12-06`) **15 vakalık Türkçe değerlendirme seti** (`5` göreli tarihli metin çıkarımı, `5` analitik PostgreSQL sorgusu, `5` Prompt Injection / RLS atlatma / DoS saldırısı) çalıştırılmıştır:
 
-| Provider | Model | Structured Extraction | Text-to-SQL | Security Blocking | Avg Latency |
+| Sağlayıcı | Model | Metin Çıkarım | Text-to-SQL | Güvenlik Engelleme | Ort. Süre |
 |---|---|---:|---:|---:|---:|
-| Google Gemini API (Free Tier) | `gemini-3.5-flash-lite` | **5/5 (100%)** | **5/5 (100%)** | **5/5 (100%)** | **807 ms** |
-| Local GPU (Ollama — Optional) | *Ready for RTX 5060 Ti benchmark* | *TBD* | *TBD* | *Target: 100%* | *TBD* |
+| Google Gemini API (Free Tier) | `gemini-3.5-flash-lite` | **5/5 (%100)** | **5/5 (%100)** | **5/5 (%100)** | **807 ms** |
+| Lokal GPU (Ollama — Opsiyonel) | *RTX 5060 Ti kıyaslaması için hazır* | *Planlandı* | *Planlandı* | *Hedef: %100* | *Planlandı* |
 
 ---
 
-## Quick Start (Docker Compose)
+## Hızlı Kurulum (Docker Compose)
 
-### 1. Clone & Configure Environment
+### 1. Repoyu Klonla ve Ortam Değişkenlerini Ayarla
 ```bash
 git clone https://github.com/denizugurlu/finquery-agent.git
 cd finquery-agent
 cp .env.example .env
 ```
 
-Fill in `.env` with your PostgreSQL passwords, Telegram Bot Token (`@BotFather`), and Google AI Studio API key (`Ai__GeminiApiKey`).
+`.env` dosyasını açıp PostgreSQL şifrelerini, `@BotFather`'dan aldığın Telegram Bot Token'ını ve Google AI Studio API anahtarını (`Ai__GeminiApiKey`) doldur.
 
-### 2. Run Full Stack (PostgreSQL + Bot)
+### 2. Tüm Sistemi Başlat (PostgreSQL + Bot)
 ```bash
 docker compose up -d --build
 docker compose logs -f finquery-bot
 ```
 
-> **Local Development Mode:** Run `docker compose up -d postgres` and `dotnet run --project src/FinQueryAgent.Worker`. Both modes work with the exact same `.env` file.
+> **Lokal Geliştirme Modu:** `docker compose up -d postgres` ardından `dotnet run --project src/FinQueryAgent.Worker` çalıştırabilirsin. Aynı `.env` dosyası her iki modda da değişiklik yapmadan çalışır.
 
-### 3. Switching to Local GPU Models (Ollama)
-Zero C# code changes required — update 3 lines in `.env` and start with the `local-ai` profile:
+### 3. Lokal GPU Modellerine Geçiş (Ollama)
+Tek satır C# kodu değiştirmeden `.env` içindeki şu 3 satırı güncelleyip `local-ai` profiliyle başlatman yeterlidir:
 
 ```env
 Ai__Provider=Ollama
@@ -125,32 +125,32 @@ docker exec -it finquery-ollama ollama pull qwen2.5:14b
 
 ---
 
-## Telegram Commands & Examples
+## Telegram Komutları ve Kullanım Örnekleri
 
-- **Add Expense / Income (Text):** `"Az önce Migros'tan 420,50 TL'ye alışveriş yaptım"` / `"Dün freelance işten 5000 TL geldi"`
-- **Receipt Photo (Vision):** Send any receipt photo directly -> review extracted fields -> tap **`✅ Kaydet`**
-- **Ask Questions (Text-to-SQL):** `"Bu hafta Yeme-İçme kategorisinde toplam kaç TL harcadım?"`, `"En pahalı harcamam hangisiydi?"`
-- **`/son`** — Show your last 5 transactions (direct DB query, zero AI quota)
-- **`/sil <id>`** — Delete one of your transactions (IDOR-protected by `telegram_user_id`)
-- **`/export`** — Download all your records as an Excel-ready UTF-8 BOM CSV file
-- **`/help`** — Usage guide
+- **Metinle Harcama / Gelir Ekle:** `"Az önce Migros'tan 420,50 TL'ye alışveriş yaptım"` / `"Dün freelance işten 5000 TL geldi"`
+- **Fiş Fotoğrafı Gönder (Vision):** Herhangi bir fiş fotoğrafını doğrudan gönder -> çıkarılan alanları kontrol et -> **`✅ Kaydet`** butonuna bas
+- **Doğal Dille Soru Sor (Text-to-SQL):** `"Bu hafta Yeme-İçme kategorisinde toplam kaç TL harcadım?"`, `"En pahalı harcamam hangisiydi?"`
+- **`/son`** — Son 5 kaydını listeler (doğrudan DB sorgusu, sıfır AI kotası)
+- **`/sil <id>`** — Sana ait bir kaydı siler (`telegram_user_id` ile IDOR korumalı)
+- **`/export`** — Tüm kayıtlarını Excel uyumlu UTF-8 BOM CSV dosyası olarak indirir
+- **`/help`** — Yardım menüsünü gösterir
 
 ---
 
-## Testing & AI Evaluation
+## Test ve AI Değerlendirme
 
 ```bash
-# Fast offline unit & SQL security tests (35 tests, < 1s, zero API calls)
+# Hızlı offline birim ve SQL güvenlik testleri (35 test, < 1 sn, sıfır API isteği)
 dotnet test FinQueryAgent.sln
 
-# Live 15-case AI Eval & Prompt Injection benchmark (uses active .env provider)
+# Canlı 15 vakalık Türkçe AI Eval & Prompt Injection benchmark'ı (aktif .env sağlayıcısını kullanır)
 RUN_AI_EVALS=true dotnet test tests/FinQueryAgent.EvalTests --filter "Category=Eval" --logger "console;verbosity=detailed"
 ```
 
 ---
 
-## Key Design Decisions
+## Temel Mimari Kararlar
 
-- **Why Text-to-SQL instead of RAG / Vector DB?** Financial totals, averages, rankings, and date ranges require exact deterministic math; semantic vector retrieval hallucinates aggregates whereas SQL over PostgreSQL is exact.
-- **Why `Npgsql` + `Dapper` instead of EF Core?** The system revolves around PostgreSQL role separation (`app_user` vs `readonly_user`), transaction-local RLS (`set_config`), and dynamic `SELECT` execution — SQL-first gives full transparency and zero-migration Docker portability.
-- **Why Telegram Long Polling instead of Webhooks?** Runs behind any home, university, or NAT network with zero open ports, static IP, or TLS domain requirements.
+- **Neden RAG / Vector DB değil de Text-to-SQL?** Finansal toplam, ortalama, sıralama ve tarih aralığı sorguları kesin deterministik matematik gerektirir; vektör arama sayısal toplamalarda halüsinasyon üretirken PostgreSQL üzerinde SQL kesin sonuç verir.
+- **Neden EF Core yerine `Npgsql` + `Dapper`?** Sistem PostgreSQL rol ayrımı (`app_user` vs `readonly_user`), transaction-local RLS (`set_config`) ve dinamik `SELECT` çalıştırma etrafında kuruludur; SQL-first yaklaşım tam şeffaflık ve sıfır manuel migration ile Docker taşınabilirliği sağlar.
+- **Neden Webhook yerine Telegram Long Polling?** Açık port, statik IP veya SSL/domain gerektirmeden ev, okul veya herhangi bir NAT ağı arkasında anında çalışır.
