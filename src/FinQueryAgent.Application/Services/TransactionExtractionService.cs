@@ -85,6 +85,35 @@ public sealed class TransactionExtractionService
         return ExecuteExtractionAsync(telegramUserId, messages, TransactionSource.ReceiptImage, today, cancellationToken);
     }
 
+    public Task<Result<Transaction>> ExtractFromVoiceNoteAsync(
+        long telegramUserId,
+        byte[] audioBytes,
+        string mimeType,
+        CancellationToken cancellationToken = default)
+    {
+        if (audioBytes.Length == 0)
+        {
+            return Task.FromResult(Result<Transaction>.Failure("Gönderilen ses kaydı boş görünüyor."));
+        }
+
+        DateOnly today = _clock.TodayInTurkey;
+
+        ChatMessage userMessage = new(
+            ChatRole.User,
+            [
+                new TextContent("Bu Türkçe sesli mesajı dinle ve içindeki gelir/gider bilgisini yapılandırılmış JSON olarak çıkar."),
+                new DataContent(audioBytes, mimeType)
+            ]);
+
+        List<ChatMessage> messages =
+        [
+            new(ChatRole.System, PromptTemplates.BuildTransactionExtractionSystemPrompt(today)),
+            userMessage
+        ];
+
+        return ExecuteExtractionAsync(telegramUserId, messages, TransactionSource.VoiceNote, today, cancellationToken);
+    }
+
     private async Task<Result<Transaction>> ExecuteExtractionAsync(
         long telegramUserId,
         IReadOnlyList<ChatMessage> messages,
@@ -143,7 +172,6 @@ public sealed class TransactionExtractionService
             transactionDate = parsedDate;
         }
 
-        // LLM sözlük dışı kategori uydurduysa kaydı düşürmek yerine güvenli varsayılana çek
         string category = TransactionCategories.TryNormalize(dto.Category, parsedType, out string normalized)
             ? normalized
             : TransactionCategories.GetFallback(parsedType);

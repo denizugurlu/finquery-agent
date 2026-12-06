@@ -21,7 +21,8 @@ namespace FinQueryAgent.Infrastructure.Telegram;
 
 public sealed class TelegramUpdateHandler : IUpdateHandler
 {
-    private const long MaxReceiptSizeBytes = 5 * 1024 * 1024; // 5 MB
+    private const long MaxMediaSizeBytes = 5 * 1024 * 1024; // 5 MB
+    private const int MaxVoiceDurationSeconds = 60;
     private static readonly CultureInfo TurkishCulture = CultureInfo.GetCultureInfo("tr-TR");
 
     private readonly IServiceScopeFactory _scopeFactory;
@@ -71,8 +72,8 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         {
             await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
 
-            // 1. Fiş fotoğrafı (AI çağrısı öncesi hız sınırı kontrolü ile)
-            if (TryGetReceiptFileInfo(message, out string fileId, out string mimeType, out long? fileSize))
+            // 1. Fiş fotoğrafı (Vision)
+            if (TryGetReceiptFileInfo(message, out string imageFileId, out string imageMimeType, out long? imageFileSize))
             {
                 if (!await CheckRateLimitAsync(botClient, chatId, userId, scope.ServiceProvider, cancellationToken))
                 {
@@ -80,7 +81,20 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
                 }
 
                 await HandleReceiptImageAsync(
-                    botClient, chatId, userId, fileId, mimeType, fileSize, message.Caption, scope.ServiceProvider, cancellationToken);
+                    botClient, chatId, userId, imageFileId, imageMimeType, imageFileSize, message.Caption, scope.ServiceProvider, cancellationToken);
+                return;
+            }
+
+            // 2. Sesli mesaj veya ses dosyası (Audio Multimodal)
+            if (TryGetVoiceFileInfo(message, out string audioFileId, out string audioMimeType, out long? audioFileSize, out int audioDuration))
+            {
+                if (!await CheckRateLimitAsync(botClient, chatId, userId, scope.ServiceProvider, cancellationToken))
+                {
+                    return;
+                }
+
+                await HandleVoiceNoteAsync(
+                    botClient, chatId, userId, audioFileId, audioMimeType, audioFileSize, audioDuration, scope.ServiceProvider, cancellationToken);
                 return;
             }
 
@@ -88,7 +102,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
             {
                 await botClient.SendMessage(
                     chatId,
-                    "ℹ️ Lütfen metin mesajı veya fiş fotoğrafı gönder. Yardım için /help yazabilirsin.",
+                    "ℹ️ Lütfen metin mesajı, sesli mesaj veya fiş fotoğrafı gönder. Yardım için /help yazabilirsin.",
                     cancellationToken: cancellationToken);
                 return;
             }
@@ -128,7 +142,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
                 return;
             }
 
-            // 2. Serbest metin -> Hız Sınırı -> Intent Router -> İlgili AI Ajan Akışı
+            // 3. Serbest metin -> Hız Sınırı -> Intent Router -> İlgili AI Ajan Akışı
             if (!await CheckRateLimitAsync(botClient, chatId, userId, scope.ServiceProvider, cancellationToken))
             {
                 return;
@@ -270,7 +284,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         IServiceProvider serviceProvider,
         CancellationToken cancellationToken)
     {
-        if (fileSize is > MaxReceiptSizeBytes)
+        if (fileSize is > MaxMediaSizeBytes)
         {
             await botClient.SendMessage(
                 chatId,
@@ -291,7 +305,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         await botClient.GetInfoAndDownloadFile(fileId, memoryStream, cancellationToken);
         byte[] imageBytes = memoryStream.ToArray();
 
-        if (imageBytes.Length > MaxReceiptSizeBytes)
+        if (imageBytes.Length > MaxMediaSizeBytes)
         {
             await botClient.SendMessage(
                 chatId,
@@ -308,6 +322,69 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
             imageBytes,
             mimeType,
             caption,
+            cancellationToken);
+
+        await SendDraftOrErrorAsync(botClient, chatId, extraction, serviceProvider, cancellationToken);
+    }
+
+    private async Task HandleVoiceNoteAsync(
+        ITelegramBotClient botClient,
+        long chatId,
+        long userId,
+        string fileId,
+        string mimeType,
+        long? fileSize,
+        int durationSeconds,
+        IServiceProvider serviceProvider,
+        CancellationToken cancellationToken)
+    {
+        if (durationSeconds > MaxVoiceDurationSeconds)
+        {
+            await botClient.SendMessage(
+                chatId,
+                $"⚠️ Sesli mesaj en fazla {MaxVoiceDurationSeconds} saniye olabilir. Lütfen daha kısa bir ses kaydı gönder.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        if (fileSize is > MaxMediaSizeBytes)
+        {
+            await botClient.SendMessage(
+                chatId,
+                "⚠️ Ses dosyası 5 MB sınırını aşıyor.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        _logger.LogInformation(
+            "Sesli mesaj alındı. UserId: {UserId}, MimeType: {MimeType}, Duration: {Duration}s, Size: {Size}",
+            userId,
+            mimeType,
+            durationSeconds,
+            fileSize);
+
+        await botClient.SendChatAction(chatId, ChatAction.Typing, cancellationToken: cancellationToken);
+
+        await using MemoryStream memoryStream = new();
+        await botClient.GetInfoAndDownloadFile(fileId, memoryStream, cancellationToken);
+        byte[] audioBytes = memoryStream.ToArray();
+
+        if (audioBytes.Length > MaxMediaSizeBytes)
+        {
+            await botClient.SendMessage(
+                chatId,
+                "⚠️ İndirilen ses kaydı 5 MB sınırını aşıyor.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        TransactionExtractionService extractionService =
+            serviceProvider.GetRequiredService<TransactionExtractionService>();
+
+        Result<Transaction> extraction = await extractionService.ExtractFromVoiceNoteAsync(
+            userId,
+            audioBytes,
+            mimeType,
             cancellationToken);
 
         await SendDraftOrErrorAsync(botClient, chatId, extraction, serviceProvider, cancellationToken);
@@ -335,7 +412,13 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
 
         Guid pendingId = await confirmationService.CreateDraftAsync(tx, chatId, cancellationToken);
 
-        string sourceLabel = tx.SourceType == TransactionSource.ReceiptImage ? "📷 Fiş Fotoğrafı" : "✍️ Metin";
+        string sourceLabel = tx.SourceType switch
+        {
+            TransactionSource.ReceiptImage => "📷 Fiş Fotoğrafı",
+            TransactionSource.VoiceNote => "🎙️ Sesli Mesaj",
+            _ => "✍️ Metin"
+        };
+
         string preview = $"""
             🤖 İşlem Taslağı Hazır ({sourceLabel})
 
@@ -500,6 +583,38 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         return false;
     }
 
+    private static bool TryGetVoiceFileInfo(
+        Message message,
+        out string fileId,
+        out string mimeType,
+        out long? fileSize,
+        out int durationSeconds)
+    {
+        if (message.Voice is { } voice)
+        {
+            fileId = voice.FileId;
+            mimeType = string.IsNullOrWhiteSpace(voice.MimeType) ? "audio/ogg" : voice.MimeType;
+            fileSize = voice.FileSize;
+            durationSeconds = voice.Duration;
+            return true;
+        }
+
+        if (message.Audio is { } audio)
+        {
+            fileId = audio.FileId;
+            mimeType = string.IsNullOrWhiteSpace(audio.MimeType) ? "audio/mpeg" : audio.MimeType;
+            fileSize = audio.FileSize;
+            durationSeconds = audio.Duration;
+            return true;
+        }
+
+        fileId = string.Empty;
+        mimeType = string.Empty;
+        fileSize = null;
+        durationSeconds = 0;
+        return false;
+    }
+
     private static string FormatTransactionSummary(Transaction tx)
     {
         string typeLabel = tx.Type == TransactionType.Income ? "🟢 Gelir" : "🔴 Gider";
@@ -528,6 +643,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
 
             Neler yapabilirsin?
             • ✍️ Harcama/gelir ekle: "Az önce Migros'tan 420 TL verdim"
+            • 🎙️ Sesli mesaj gönder: Konuş, AI dinleyip kayda hazırlasın
             • 📷 Fiş fotoğrafı gönder: Gemini Vision otomatik okur
             • 📊 Doğal dille sor (Text-to-SQL): "Bu ay kategoriye göre toplam kaç TL harcadım?"
             • /son — Son 5 kaydını listele
@@ -547,7 +663,8 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         const string reply = """
             📖 FinQuery Agent Yardım
 
-            • ✍️ Kayıt ekle: "Dün kahveye 140 TL verdim" veya "Freelance işten 5000 TL geldi"
+            • ✍️ Metinle kayıt ekle: "Dün kahveye 140 TL verdim"
+            • 🎙️ Sesli mesaj at: Mikrofonla konuş (max 60 sn), ✅ Kaydet butonuna bas
             • 📷 Fiş gönder: Fotoğraf at, ✅ Kaydet butonuna bas
             • 📊 Soru sor: "Toplam kaç TL harcadım?", "En pahalı harcamam hangisi?"
             • /son — Son 5 finansal kaydını getirir

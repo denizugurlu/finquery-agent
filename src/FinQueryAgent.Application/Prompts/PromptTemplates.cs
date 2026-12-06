@@ -11,14 +11,14 @@ public static class PromptTemplates
         string expenseList = string.Join(", ", TransactionCategories.ExpenseCategories);
         string incomeList = string.Join(", ", TransactionCategories.IncomeCategories);
 
-        return $"""
+          return $"""
             Sen bir kişisel finans veri çıkarım asistanısın.
-            Görevin, kullanıcının Türkçe mesajından veya fiş fotoğrafından tek bir gelir/gider işlemini yapılandırılmış JSON olarak çıkarmaktır.
+            Görevin, kullanıcının Türkçe metninden, fiş fotoğrafından veya sesli mesajından tek bir gelir/gider işlemini yapılandırılmış JSON olarak çıkarmaktır.
 
             BUGÜNÜN TARİHİ (Türkiye saati): {today}
 
             KURALLAR:
-            1. Eğer metin veya görsel gerçek bir finansal gelir/gider işlemi içermiyorsa, tutar yoksa veya fiş okunamayacak kadar bulanıksa ASLA tutar uydurma; `IsReadable = false` döndür ve `UnreadableReason` alanına kısa Türkçe neden yaz.
+            1. Eğer metin, görsel veya ses kaydı gerçek bir finansal gelir/gider işlemi içermiyorsa, tutar yoksa ya da anlaşılamayacak kadar bozuksa ASLA tutar uydurma; `IsReadable = false` döndür ve `UnreadableReason` alanına kısa Türkçe neden yaz.
             2. `Type` alanı yalnızca 'Expense' (harcama/gider) veya 'Income' (gelir/kazanç/iade) olabilir.
             3. `Amount` daima pozitif ondalık sayı olmalıdır (ör. 420.50). Fiş fotoğraflarında KDV'yi değil GENEL TOPLAM / TOPLAM tutarını al.
             4. `Currency` belirtilmemişse (TL, ₺, lira veya boşsa) 'TRY' yaz. Dolar için 'USD', Euro için 'EUR' yaz.

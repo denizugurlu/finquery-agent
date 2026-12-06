@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     category         VARCHAR(50)    NOT NULL,
     description      VARCHAR(255)   NOT NULL,
     transaction_date DATE           NOT NULL,
-    source_type      VARCHAR(16)    NOT NULL CHECK (source_type IN ('Text', 'ReceiptImage')),
+        source_type      VARCHAR(16)    NOT NULL CHECK (source_type IN ('Text', 'ReceiptImage', 'VoiceNote')),
     created_at       TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
 
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS pending_transactions (
     telegram_user_id BIGINT      NOT NULL,
     chat_id          BIGINT      NOT NULL,
     payload_json     JSONB       NOT NULL,
-    source_type      VARCHAR(16) NOT NULL CHECK (source_type IN ('Text', 'ReceiptImage')),
+        source_type      VARCHAR(16)    NOT NULL CHECK (source_type IN ('Text', 'ReceiptImage', 'VoiceNote')),
     status           VARCHAR(16) NOT NULL DEFAULT 'Pending'
                                  CHECK (status IN ('Pending', 'Confirmed', 'Cancelled', 'Expired')),
     created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),

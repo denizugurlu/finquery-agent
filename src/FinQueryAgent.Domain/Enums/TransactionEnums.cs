@@ -9,7 +9,8 @@ public enum TransactionType
 public enum TransactionSource
 {
     Text = 1,
-    ReceiptImage = 2
+    ReceiptImage = 2,
+    VoiceNote = 3
 }
 
 public enum PendingStatus
