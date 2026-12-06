@@ -1,3 +1,4 @@
+using FinQueryAgent.Application.Abstractions;
 using Google.GenAI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -18,6 +19,12 @@ public static class AiServiceCollectionExtensions
             .Bind(configuration.GetSection(AiOptions.SectionName))
             .ValidateDataAnnotations()
             .ValidateOnStart();
+
+        services.AddSingleton(sp =>
+        {
+            AiOptions options = sp.GetRequiredService<IOptions<AiOptions>>().Value;
+            return new AiRuntimeInfo(options.Provider, options.ModelId);
+        });
 
         services.AddSingleton<IChatClient>(sp =>
         {

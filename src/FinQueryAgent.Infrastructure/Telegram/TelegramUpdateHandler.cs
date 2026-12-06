@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using FinQueryAgent.Application.Abstractions;
+using FinQueryAgent.Application.Contracts;
 using FinQueryAgent.Application.Services;
 using FinQueryAgent.Domain.Common;
 using FinQueryAgent.Domain.Entities;
@@ -69,7 +70,7 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         {
             await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
 
-            // 1. Fiş fotoğrafı (sıkıştırılmış fotoğraf veya görsel belge)
+            // 1. Fiş fotoğrafı (Intent Routing atlanır, doğrudan Vision çıkarımına gider — ekstra API isteği yemez!)
             if (TryGetReceiptFileInfo(message, out string fileId, out string mimeType, out long? fileSize))
             {
                 await HandleReceiptImageAsync(
@@ -115,18 +116,52 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
                 return;
             }
 
-            // 2. Serbest metin -> AI çıkarımı + onay butonlu taslak
+            // 2. Serbest metin -> Intent Router -> İlgili AI Ajan Akışı
             await botClient.SendChatAction(chatId, ChatAction.Typing, cancellationToken: cancellationToken);
 
-            TransactionExtractionService extractionService =
-                scope.ServiceProvider.GetRequiredService<TransactionExtractionService>();
+            IntentRoutingService routingService =
+                scope.ServiceProvider.GetRequiredService<IntentRoutingService>();
 
-            Result<Transaction> extraction = await extractionService.ExtractFromTextAsync(
-                userId,
-                text,
-                cancellationToken);
+            UserIntent intent = await routingService.ClassifyAsync(text, cancellationToken);
 
-            await SendDraftOrErrorAsync(botClient, chatId, extraction, scope.ServiceProvider, cancellationToken);
+            switch (intent)
+            {
+                case UserIntent.AddTransaction:
+                {
+                    TransactionExtractionService extractionService =
+                        scope.ServiceProvider.GetRequiredService<TransactionExtractionService>();
+
+                    Result<Transaction> extraction = await extractionService.ExtractFromTextAsync(
+                        userId,
+                        text,
+                        cancellationToken);
+
+                    await SendDraftOrErrorAsync(botClient, chatId, extraction, scope.ServiceProvider, cancellationToken);
+                    break;
+                }
+
+                case UserIntent.QueryData:
+                {
+                    TextToSqlService textToSqlService =
+                        scope.ServiceProvider.GetRequiredService<TextToSqlService>();
+
+                    Result<string> answer = await textToSqlService.AnswerQuestionAsync(
+                        userId,
+                        text,
+                        cancellationToken);
+
+                    string replyText = answer.IsSuccess
+                        ? $"📊 {answer.Value}"
+                        : answer.Error!;
+
+                    await botClient.SendMessage(chatId, replyText, cancellationToken: cancellationToken);
+                    break;
+                }
+
+                default:
+                    await SendHelpMessageAsync(botClient, chatId, cancellationToken);
+                    break;
+            }
         }
         catch (Exception ex)
         {
@@ -316,7 +351,6 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
                 return;
             }
 
-            // 1. Önce Telegram sohbetindeki mesajı güncelle ve butonları kaldır
             if (callbackQuery.Message is { } callbackMessage)
             {
                 await botClient.EditMessageText(
@@ -326,7 +360,6 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
                     cancellationToken: cancellationToken);
             }
 
-            // 2. Ardından callback animasyonunu güvenle kapat (süresi dolduysa zararsız logla)
             await TryAnswerCallbackQueryAsync(
                 botClient, callbackQuery.Id, toastText, showAlert: false, cancellationToken);
         }
@@ -417,9 +450,10 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
 
             🆔 Telegram Kullanıcı ID'n: {userId}
 
-            Hemen deneyebilirsin:
-            • Metin yaz: "Az önce Migros'tan 420 TL verdim"
-            • Fiş fotoğrafı gönder: 📷 (Gemini Vision otomatik okur!)
+            Neler yapabilirsin?
+            • ✍️ Harcama/gelir ekle: "Az önce Migros'tan 420 TL verdim"
+            • 📷 Fiş fotoğrafı gönder: Gemini Vision otomatik okur
+            • 📊 Doğal dille sor (Text-to-SQL): "Bu ay kategoriye göre toplam kaç TL harcadım?"
             • /son — Son 5 kaydını listele
             • /sil <id> — Sana ait bir kaydı sil
             • /help — Yardım menüsü
@@ -436,7 +470,9 @@ public sealed class TelegramUpdateHandler : IUpdateHandler
         const string reply = """
             📖 FinQuery Agent Yardım
 
-            • Harcama/gelir eklemek için Türkçe mesaj yaz veya fiş fotoğrafı gönder, ardından ✅ Kaydet butonuna bas.
+            • ✍️ Kayıt ekle: "Dün kahveye 140 TL verdim" veya "Freelance işten 5000 TL geldi"
+            • 📷 Fiş gönder: Fotoğraf at, ✅ Kaydet butonuna bas
+            • 📊 Soru sor: "Toplam kaç TL harcadım?", "En pahalı harcamam hangisi?"
             • /son — Son 5 finansal kaydını getirir
             • /sil <id> — Belirtilen ID'li kaydını siler (ör. /sil 3)
             • /help — Bu yardım mesajını gösterir

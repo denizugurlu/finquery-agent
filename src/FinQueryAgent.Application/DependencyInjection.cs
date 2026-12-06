@@ -1,3 +1,4 @@
+using FinQueryAgent.Application.Security;
 using FinQueryAgent.Application.Services;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -7,8 +8,11 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddApplication(this IServiceCollection services)
     {
+        services.AddSingleton<SqlSafetyValidator>();
+        services.AddScoped<IntentRoutingService>();
         services.AddScoped<TransactionExtractionService>();
         services.AddScoped<TransactionConfirmationService>();
+        services.AddScoped<TextToSqlService>();
         return services;
     }
 }
